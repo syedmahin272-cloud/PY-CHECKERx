@@ -13,3 +13,9 @@ class BuyPointsStates(StatesGroup):
 
 class BroadcastStates(StatesGroup):
     waiting_text = State()    # the announcement text
+
+
+class AdminStates(StatesGroup):
+    waiting_addpoint_input = State()  # "<user_id> <amount>"
+    waiting_ban_input = State()       # "<user_id> [reason]"
+    waiting_unban_input = State()     # "<user_id>"
