@@ -35,7 +35,8 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, Message,
 import checker
 import keyboards as kb
 import ui
-from states import BroadcastStates, BuyPointsStates, SendPointsStates
+from states import (AdminStates, BroadcastStates, BuyPointsStates,
+                    SendPointsStates)
 from store import Store
 
 log = logging.getLogger(__name__)
@@ -388,8 +389,20 @@ async def cb_buy_method(call: CallbackQuery, store: Store,
     method = call.data.split(":", 1)[1]
     number = BKASH_NUMBER if method == "bkash" else NAGAD_NUMBER
     if not number:
-        await call.answer("This payment method is not set up yet.",
-                          show_alert=True)
+        # FIX (2026-12-01): a toast alone looks like a dead button —
+        # the user taps, nothing visibly happens. Say it in the
+        # message itself, with what fixes it. (Usual cause: the
+        # BKASH_NUMBER / NAGAD_NUMBER env var is not set on Render.)
+        await call.answer("Not set up yet.", show_alert=True)
+        try:
+            await call.message.edit_text(
+                f"{ui.EMOJI_WARN} <b>{method.title()} is not set up.</b>\n\n"
+                f"No payment number is configured for {method.title()}.\n"
+                f"Set <code>{method.upper()}_NUMBER</code> in the Render "
+                f"environment and redeploy, then try again.",
+                reply_markup=kb.buy_methods_menu())
+        except TelegramBadRequest:
+            pass
         return
     await state.update_data(method=method)
     await state.set_state(BuyPointsStates.waiting_amount)
@@ -493,6 +506,14 @@ async def cb_payment_decide(call: CallbackQuery, store: Store, bot: Bot):
 
 
 # ------------------------------------------------------------------ admin
+def _admin_panel_text() -> str:
+    return (
+        f"{ui.EMOJI_CROWN} <b>Admin Panel</b>\n"
+        f"{ui.DIV}\n\n"
+        f"Tap an option below — everything works from buttons, "
+        f"no typing commands.")
+
+
 @router.callback_query(F.data == "menu:admin")
 async def cb_menu_admin(call: CallbackQuery, store: Store):
     await call.answer()
@@ -502,11 +523,7 @@ async def cb_menu_admin(call: CallbackQuery, store: Store):
     stats = store.admin_stats()
     try:
         await call.message.edit_text(
-            f"{ui.EMOJI_CROWN} <b>Admin Panel</b>\n"
-            f"{ui.DIV}\n\n"
-            f"Use the buttons below, or the commands:\n"
-            f"<code>/broadcast</code> <code>/addpoint</code> "
-            f"<code>/ban</code> <code>/unban</code>",
+            _admin_panel_text(),
             reply_markup=kb.admin_menu(stats["pending_payments"]))
     except TelegramBadRequest:
         pass
@@ -533,12 +550,174 @@ async def cb_admin_payments(call: CallbackQuery, store: Store):
         return
     pending = store.list_pending_payments()
     if not pending:
-        await call.answer("No pending payments.", show_alert=True)
+        # A toast alone looks like a dead button — show it in the
+        # message itself, with the panel still attached.
+        try:
+            await call.message.edit_text(
+                f"{ui.EMOJI_TICK} <b>No pending payments.</b>\n\n"
+                f"New payment requests will show up here.",
+                reply_markup=kb.admin_menu(0))
+        except TelegramBadRequest:
+            pass
         return
     for p in pending:
         await call.message.answer(
             ui.payment_request_text(p),
             reply_markup=kb.payment_decide_menu(int(p["id"])))
+
+
+# ------------------------------------------------- admin button flows
+# Every admin action is a button + one short reply. The slash
+# commands still work, but nothing in the panel asks for them.
+async def _do_addpoint(store: Store, bot: Bot, target_id: int,
+                       amount: int) -> tuple[bool, str]:
+    """Shared by the button flow and /addpoint. Returns
+    (ok, message text)."""
+    if amount == 0:
+        return False, f"{ui.EMOJI_WARN} Amount cannot be 0."
+    new_balance = await store.change_points(target_id, amount)
+    if new_balance is None:
+        return False, (f"{ui.EMOJI_CROSS} That would take "
+                       f"<code>{target_id}</code> below zero.")
+    try:
+        await bot.send_message(
+            target_id,
+            f"{ui.EMOJI_COIN} Admin added <b>{amount}</b> points to your "
+            f"account!")
+    except Exception:
+        pass
+    return True, (f"{ui.EMOJI_TICK} Balance of <code>{target_id}</code> "
+                  f"is now <b>{new_balance}</b> points.")
+
+
+async def _do_ban(store: Store, target_id: int,
+                  reason: str = "") -> str:
+    await store.ban_user(target_id)
+    suffix = f" — {html.escape(reason)}" if reason else ""
+    return f"{ui.EMOJI_BAN} User <code>{target_id}</code> banned{suffix}."
+
+
+async def _do_unban(store: Store, target_id: int) -> str:
+    await store.unban_user(target_id)
+    return f"{ui.EMOJI_TICK} User <code>{target_id}</code> unbanned."
+
+
+def _admin_menu_markup(store: Store):
+    return kb.admin_menu(store.admin_stats()["pending_payments"])
+
+
+@router.callback_query(F.data == "admin:broadcast")
+async def cb_admin_broadcast(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    if call.from_user.id != ADMIN_ID:
+        await call.answer("Admin only.", show_alert=True)
+        return
+    await state.set_state(BroadcastStates.waiting_text)
+    await call.message.answer(
+        f"{ui.EMOJI_PLANE} <b>Broadcast</b>\n\n"
+        f"Send the announcement text now — it goes to every user.",
+        reply_markup=kb.cancel_fsm_menu())
+
+
+@router.callback_query(F.data == "admin:addpoint")
+async def cb_admin_addpoint(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    if call.from_user.id != ADMIN_ID:
+        await call.answer("Admin only.", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_addpoint_input)
+    await call.message.answer(
+        f"{ui.EMOJI_COIN} <b>Add Point</b>\n\n"
+        f"Send the user ID and amount, separated by a space.\n"
+        f"Example: <code>123456789 50</code>",
+        reply_markup=kb.cancel_fsm_menu())
+
+
+@router.callback_query(F.data == "admin:ban")
+async def cb_admin_ban(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    if call.from_user.id != ADMIN_ID:
+        await call.answer("Admin only.", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_ban_input)
+    await call.message.answer(
+        f"{ui.EMOJI_BAN} <b>Ban User</b>\n\n"
+        f"Send the user ID — you can add a reason after it.\n"
+        f"Example: <code>123456789 spam</code>",
+        reply_markup=kb.cancel_fsm_menu())
+
+
+@router.callback_query(F.data == "admin:unban")
+async def cb_admin_unban(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    if call.from_user.id != ADMIN_ID:
+        await call.answer("Admin only.", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_unban_input)
+    await call.message.answer(
+        f"{ui.EMOJI_TICK} <b>Unban User</b>\n\n"
+        f"Send the user ID to unban.\n"
+        f"Example: <code>123456789</code>",
+        reply_markup=kb.cancel_fsm_menu())
+
+
+@router.message(AdminStates.waiting_addpoint_input)
+async def process_admin_addpoint(message: Message, store: Store,
+                                 state: FSMContext, bot: Bot):
+    if message.from_user.id != ADMIN_ID:
+        await state.clear()
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 2:
+        await message.answer(
+            f"{ui.EMOJI_WARN} Send it as: "
+            f"<code>user_id amount</code> — or tap Cancel.")
+        return
+    try:
+        target_id, amount = int(parts[0]), int(parts[1])
+    except ValueError:
+        await message.answer(
+            f"{ui.EMOJI_WARN} Both values must be numbers.")
+        return
+    await state.clear()
+    _, text = await _do_addpoint(store, bot, target_id, amount)
+    await message.answer(text, reply_markup=_admin_menu_markup(store))
+
+
+@router.message(AdminStates.waiting_ban_input)
+async def process_admin_ban(message: Message, store: Store,
+                            state: FSMContext):
+    if message.from_user.id != ADMIN_ID:
+        await state.clear()
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    try:
+        target_id = int(parts[0])
+    except (ValueError, IndexError):
+        await message.answer(
+            f"{ui.EMOJI_WARN} Send a user ID — or tap Cancel.")
+        return
+    reason = parts[1].strip() if len(parts) > 1 else ""
+    await state.clear()
+    text = await _do_ban(store, target_id, reason)
+    await message.answer(text, reply_markup=_admin_menu_markup(store))
+
+
+@router.message(AdminStates.waiting_unban_input)
+async def process_admin_unban(message: Message, store: Store,
+                              state: FSMContext):
+    if message.from_user.id != ADMIN_ID:
+        await state.clear()
+        return
+    try:
+        target_id = int((message.text or "").strip())
+    except ValueError:
+        await message.answer(
+            f"{ui.EMOJI_WARN} Send a user ID — or tap Cancel.")
+        return
+    await state.clear()
+    text = await _do_unban(store, target_id)
+    await message.answer(text, reply_markup=_admin_menu_markup(store))
 
 
 @router.message(Command("stats"))
@@ -561,22 +740,8 @@ async def cmd_addpoint(message: Message, store: Store, bot: Bot):
     except ValueError:
         await message.answer(f"{ui.EMOJI_WARN} Both values must be numbers.")
         return
-    if amount == 0:
-        return
-    new_balance = await store.change_points(target_id, amount)
-    if new_balance is None:
-        await message.answer(f"{ui.EMOJI_CROSS} That would go below zero.")
-        return
-    await message.answer(
-        f"{ui.EMOJI_TICK} Balance of <code>{target_id}</code> is now "
-        f"<b>{new_balance}</b> points.")
-    try:
-        await bot.send_message(
-            target_id,
-            f"{ui.EMOJI_COIN} Admin added <b>{amount}</b> points to your "
-            f"account!")
-    except Exception:
-        pass
+    _, text = await _do_addpoint(store, bot, target_id, amount)
+    await message.answer(text)
 
 
 @router.message(Command("ban"))
@@ -592,9 +757,8 @@ async def cmd_ban(message: Message, store: Store):
     except ValueError:
         await message.answer(f"{ui.EMOJI_WARN} user_id must be a number.")
         return
-    await store.ban_user(target_id)
-    await message.answer(
-        f"{ui.EMOJI_BAN} User <code>{target_id}</code> banned.")
+    reason = parts[2] if len(parts) > 2 else ""
+    await message.answer(await _do_ban(store, target_id, reason))
 
 
 @router.message(Command("unban"))
@@ -610,9 +774,7 @@ async def cmd_unban(message: Message, store: Store):
     except ValueError:
         await message.answer(f"{ui.EMOJI_WARN} user_id must be a number.")
         return
-    await store.unban_user(target_id)
-    await message.answer(
-        f"{ui.EMOJI_TICK} User <code>{target_id}</code> unbanned.")
+    await message.answer(await _do_unban(store, target_id))
 
 
 @router.message(Command("payments"))
