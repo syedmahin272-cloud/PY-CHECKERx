@@ -9,7 +9,12 @@ Design rules (same as the main bot):
   * Message text has no colour in Telegram — the <blockquote>
     bar is the only coloured element, used on the welcome card.
 """
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 from checker import BANNED, FAILED, FRESH, LOCKED, REGISTERED
+
+BD_TZ = ZoneInfo("Asia/Dhaka")
 
 # NOTE: an ID is only proven by seeing it render in Telegram. If any
 # icon ever shows blank in the app, tell me which button — that one
@@ -158,33 +163,55 @@ def settings_text() -> str:
 
 
 def report_text(results: dict, balance_text: str, refunded: int = 0) -> str:
-    """The check report. Fresh first, one blank line between the
-    Fresh group and the rest, per-status counts on top."""
+    """The check report, max-pro edition: blockquote header with the
+    Fresh rate + a visual bar, per-status counts, Fresh numbers in
+    full, every other status grouped with its numbers (capped at 10
+    per group, with a "+N more" line), then balance / refund / time
+    in BD time. Tap any number to copy it."""
     total = len(results)
     counts = {k: 0 for k in (FRESH, REGISTERED, BANNED, LOCKED, FAILED)}
     for s in results.values():
         counts[s] = counts.get(s, 0) + 1
+    fresh = counts[FRESH]
+    rate = int(fresh / total * 100) if total else 0
+    checked_at = datetime.now(BD_TZ).strftime("%d-%m-%Y %I:%M %p")
     order = {FRESH: 0, REGISTERED: 1, BANNED: 2, LOCKED: 3, FAILED: 4}
+    group_label = {
+        FRESH: f"{EMOJI_TICK} Fresh",
+        REGISTERED: f"{EMOJI_CROSS} Registered",
+        BANNED: f"{EMOJI_BAN} Banned",
+        LOCKED: f"{EMOJI_LOCK} Locked",
+        FAILED: f"{EMOJI_WARN} Failed",
+    }
     lines = [
-        f"{EMOJI_CHART} <b>System Report</b>",
-        DIV,
+        f"<blockquote>{EMOJI_CHART} <b>System Report</b> — "
+        f"<b>{rate}% Fresh</b></blockquote>",
+        f"{progress_bar(fresh, total, width=12)}  "
+        f"<b>{fresh}/{total}</b> fresh",
         "",
-        f"{EMOJI_TICK} <b>Fresh:</b> <b>{counts[FRESH]}</b>   "
+        f"{EMOJI_TICK} <b>Fresh:</b> <b>{fresh}</b>   "
         f"{EMOJI_CROSS} <b>Registered:</b> <b>{counts[REGISTERED]}</b>",
         f"{EMOJI_BAN} <b>Banned:</b> <b>{counts[BANNED]}</b>   "
         f"{EMOJI_LOCK} <b>Locked:</b> <b>{counts[LOCKED]}</b>",
         f"{EMOJI_WARN} <b>Failed:</b> <b>{counts[FAILED]}</b>   "
         f"{EMOJI_BOX} <b>Total:</b> <b>{total}</b>",
-        "",
     ]
-    prev_group = None
+    grouped: dict[str, list[str]] = {}
     for num, status in sorted(results.items(),
                               key=lambda kv: order.get(kv[1], 9)):
-        group = "fresh" if status == FRESH else "rest"
-        if prev_group == "fresh" and group == "rest":
-            lines.append("")
-        lines.append(f"<code>{num}</code>  {STATUS_ICON[status]}")
-        prev_group = group
+        grouped.setdefault(status, []).append(num)
+    for status in (FRESH, REGISTERED, BANNED, LOCKED, FAILED):
+        nums = grouped.get(status)
+        if not nums:
+            continue
+        lines += ["", f"<b>{group_label[status]} — {len(nums)}</b>"]
+        # Fresh numbers are the value: show them all. Other groups
+        # are capped so a 100-number batch never floods the chat.
+        shown = nums if status == FRESH else nums[:10]
+        for num in shown:
+            lines.append(f"<code>{num}</code>  {STATUS_ICON[status]}")
+        if len(nums) > len(shown):
+            lines.append(f"<i>…and {len(nums) - len(shown)} more</i>")
     lines += [
         "",
         DIV,
@@ -194,6 +221,9 @@ def report_text(results: dict, balance_text: str, refunded: int = 0) -> str:
         lines.append(
             f"{EMOJI_REFRESH} <i>Refunded {refunded} point(s) — "
             f"failed checks are free.</i>")
+    lines.append(
+        f"{EMOJI_CLOCK} <i>Checked at {checked_at} BD Time — "
+        f"tap any number to copy it.</i>")
     return "\n".join(lines)
 
 
