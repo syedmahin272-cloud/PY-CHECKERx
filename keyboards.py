@@ -42,16 +42,24 @@ def main_menu(is_admin: bool = False) -> InlineKeyboardMarkup:
 
 
 def admin_menu(pending: int = 0) -> InlineKeyboardMarkup:
-    """Admin panel: stats + pending payments. Broadcast / ban /
-    addpoint stay as commands (they need typed input)."""
+    """Admin panel: everything works from buttons — no command
+    typing needed. Broadcast / Add Point / Ban / Unban open a
+    one-message flow; Stats / Payments act immediately."""
     b = InlineKeyboardBuilder()
+    b.button(**_inline("Broadcast", "plane", callback_data="admin:broadcast"))
+    b.button(**_inline("Add Point", "coin", "success",
+                       callback_data="admin:addpoint"))
+    b.button(**_inline("Ban User", "ban", "danger",
+                       callback_data="admin:ban"))
+    b.button(**_inline("Unban", "tick", "success",
+                       callback_data="admin:unban"))
     b.button(**_inline("Stats", "chart", callback_data="admin:stats"))
     label = f"Payments ({pending})" if pending else "Payments"
     b.button(**_inline(label, "diamond", "success",
                        callback_data="admin:payments"))
     b.button(**_inline("Back to Menu", "back", "danger",
                        callback_data="menu:main"))
-    b.adjust(2, 1)
+    b.adjust(2, 2, 2, 1)
     return b.as_markup()
 
 
