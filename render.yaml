@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: telegram-checker
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_ID
+        value: 7266067201
+      - key: ADMIN_USERNAME
+        value: "@syedmahinislam"
+      - key: CHECKER_URL
+        value: http://api.agbots.site:8080/check/
+      - key: CHECKER_AUTH
+        sync: false
+      - key: CHECKER_API_KEY
+        sync: false
+      - key: BKASH_NUMBER
+        sync: false
+      - key: NAGAD_NUMBER
+        sync: false
+      - key: POINTS_PER_TAKA
+        value: 1
+      - key: DAILY_BONUS
+        value: 5
