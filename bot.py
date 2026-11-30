@@ -11,6 +11,8 @@ import logging
 import os
 
 from aiogram import Bot, Dispatcher
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiohttp import web
 from dotenv import load_dotenv
@@ -60,7 +62,13 @@ async def main() -> None:
     store = Store()
     log.info("Store loaded (%d users)", len(store.data["users"]))
 
-    bot = Bot(token=BOT_TOKEN)
+    # FIX (2026-12-01): every message in this bot is written in HTML
+    # (<b>, <code>, <blockquote>, <tg-emoji>). Without a default
+    # parse mode Telegram shows those tags as literal text — the
+    # /start card came out as raw "<blockquote><tg-emoji ...>".
+    # Setting it once here makes every send/edit render properly.
+    bot = Bot(token=BOT_TOKEN,
+              default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(handlers.router)
 
