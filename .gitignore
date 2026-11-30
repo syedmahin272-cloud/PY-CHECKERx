@@ -1,0 +1,10 @@
+.env
+data.json
+data.json.tmp
+data.json.corrupt
+__pycache__/
+*.pyc
+points.json
+settings.json
+*.txt
+!requirements.txt
