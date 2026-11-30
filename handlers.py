@@ -29,7 +29,8 @@ from aiogram.exceptions import (TelegramBadRequest, TelegramForbiddenError,
                                 TelegramRetryAfter)
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import (BufferedInputFile, CallbackQuery, Message)
+from aiogram.types import (BufferedInputFile, CallbackQuery, Message,
+                         ReplyKeyboardRemove)
 
 import checker
 import keyboards as kb
@@ -125,6 +126,17 @@ async def cmd_start(message: Message, store: Store, state: FSMContext):
     if not await _guard(message, store):
         return
     store.user(message.from_user.id)
+    # FIX (2026-12-01): the OLD bot (bot__3.py) sent a reply keyboard
+    # (Profile / Send Points / Daily Bonus / Output Settings). Telegram
+    # keeps a reply keyboard until a bot removes it, so it stayed
+    # stuck under the chat even after the new bot took over. Send one
+    # removal message and delete it straight away — the keyboard is
+    # gone for good and the user never sees the extra message.
+    try:
+        rm = await message.answer(".", reply_markup=ReplyKeyboardRemove())
+        await rm.delete()
+    except Exception:
+        pass
     text, markup = _welcome(message.from_user.id, store)
     await message.answer(text, reply_markup=markup)
 
